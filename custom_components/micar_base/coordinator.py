@@ -8,7 +8,13 @@ from datetime import timedelta
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import DOMAIN, DEFAULT_SCAN_INTERVAL, CONTROL_KNOWN
+from .const import (
+    DOMAIN,
+    DEFAULT_SCAN_INTERVAL,
+    MIN_SCAN_INTERVAL,
+    MAX_SCAN_INTERVAL,
+    CONTROL_KNOWN,
+)
 from .api import MicarAPI, MicarAPIError
 
 _LOGGER = logging.getLogger(__name__)
@@ -25,10 +31,13 @@ class MicarDataUpdateCoordinator(DataUpdateCoordinator[dict]):
     """获取并缓存车辆状态（properties by iid）。401 时自动续期。"""
 
     def __init__(self, hass: HomeAssistant, api: MicarAPI, iids: list[str], pass_token: str,
-                 car_model: str = "", car_plate: str = "", car_name: str = ""):
+                 car_model: str = "", car_plate: str = "", car_name: str = "",
+                 scan_interval: int = DEFAULT_SCAN_INTERVAL):
+        # 轮询间隔来自配置（options 覆盖 data），越界值钳到合法区间，避免用户填出极端值
+        self.scan_interval = self._clamp_scan_interval(scan_interval)
         super().__init__(
             hass, _LOGGER, name=DOMAIN,
-            update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
+            update_interval=timedelta(seconds=self.scan_interval),
         )
         self.api = api
         self.iids = iids
@@ -44,6 +53,29 @@ class MicarDataUpdateCoordinator(DataUpdateCoordinator[dict]):
         self._refresh_pending = False
         # 最近一次控制确认失败时记录的目标 iid 列表（补偿刷新复用，定向 refreshResults）
         self._last_confirm_iids: list[str] = []
+
+    @staticmethod
+    def _clamp_scan_interval(value: object) -> int:
+        """把配置里的轮询间隔规范化为合法秒数（非法/越界回落到默认值）。"""
+        try:
+            seconds = int(value)  # type: ignore[call-overload]
+        except (TypeError, ValueError):
+            return DEFAULT_SCAN_INTERVAL
+        return max(MIN_SCAN_INTERVAL, min(MAX_SCAN_INTERVAL, seconds))
+
+    def set_scan_interval(self, value: object) -> int:
+        """运行时更新轮询间隔（用户在集成配置里改了间隔后调用），返回实际生效的秒数。
+
+        DataUpdateCoordinator 的 update_interval 是可写属性，改完需重排下一次刷新，
+        否则要等本轮跑完才生效。
+        """
+        self.scan_interval = self._clamp_scan_interval(value)
+        self.update_interval = timedelta(seconds=self.scan_interval)
+        # _schedule_refresh 为 HA 内部方法（2023.8 起语义一致）：重排下一次轮询，
+        # 使新间隔立即生效而不是等本轮结束。
+        self._schedule_refresh()
+        _LOGGER.info("micar_base 轮询间隔已更新为 %s 秒", self.scan_interval)
+        return self.scan_interval
 
     @property
     def vid(self) -> str:

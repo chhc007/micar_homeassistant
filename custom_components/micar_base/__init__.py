@@ -7,7 +7,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from .const import (
-    DOMAIN, CONF_PASS_TOKEN, CONF_CUSER_ID, CONF_USER_ID,
+    DOMAIN, CONF_SCAN_INTERVAL, CONF_PASS_TOKEN, CONF_CUSER_ID, CONF_USER_ID,
     CONF_MOBILE_ID, CONF_DEVICE_ID, CONF_VID, CONF_CAR_MODEL,
     CONF_CAR_PLATE, CONF_CAR_NAME, FREE_IIDS,
     APP_DEVICE_ID,
@@ -50,14 +50,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     car_model = data.get(CONF_CAR_MODEL, "")
     iids = list(FREE_IIDS)
 
+    scan_interval = entry.options.get(
+        CONF_SCAN_INTERVAL, data.get(CONF_SCAN_INTERVAL))
     coordinator = MicarDataUpdateCoordinator(
         hass, api, iids, data.get(CONF_PASS_TOKEN, ""), car_model=car_model,
-        car_plate=data.get(CONF_CAR_PLATE, ""), car_name=data.get(CONF_CAR_NAME, ""))
+        car_plate=data.get(CONF_CAR_PLATE, ""), car_name=data.get(CONF_CAR_NAME, ""),
+        scan_interval=scan_interval)
     await coordinator.async_config_entry_first_refresh()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    entry.async_on_unload(entry.add_update_listener(async_options_updated))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+async def async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """选项更新后立即应用轮询间隔，无需重载集成。"""
+    coordinator: MicarDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator.set_scan_interval(
+        entry.options.get(CONF_SCAN_INTERVAL, entry.data.get(CONF_SCAN_INTERVAL)))
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
