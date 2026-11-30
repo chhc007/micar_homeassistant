@@ -31,5 +31,11 @@
     "abort": {
       "already_configured": "This vehicle is already configured. Choose another car to add it."
     }
+  },
+  "services": {
+    "refresh": {
+      "name": "Refresh device status",
+      "description": "Immediately fetch the latest status of the selected vehicles from the Xiaomi Car cloud and update their entities."
+    }
   }
 }
