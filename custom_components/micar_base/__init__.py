@@ -3,11 +3,17 @@ from __future__ import annotations
 
 import logging
 
+import voluptuous as vol
+
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.const import ATTR_DEVICE_ID
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 
 from .const import (
-    DOMAIN, CONF_SCAN_INTERVAL, CONF_PASS_TOKEN, CONF_CUSER_ID, CONF_USER_ID,
+    DOMAIN, SERVICE_REFRESH, CONF_SCAN_INTERVAL, CONF_PASS_TOKEN, CONF_CUSER_ID, CONF_USER_ID,
     CONF_MOBILE_ID, CONF_DEVICE_ID, CONF_VID, CONF_CAR_MODEL,
     CONF_CAR_PLATE, CONF_CAR_NAME, FREE_IIDS,
     APP_DEVICE_ID,
@@ -18,6 +24,30 @@ from .coordinator import MicarDataUpdateCoordinator
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = ["climate", "device_tracker", "sensor", "lock", "switch", "select", "button"]
+SERVICE_REFRESH_SCHEMA = vol.Schema(
+    {vol.Required(ATTR_DEVICE_ID): vol.All(cv.ensure_list, [cv.string])}
+)
+
+
+async def _async_refresh_device_status(call: ServiceCall) -> None:
+    """立即刷新所选 micar_base 车辆设备的状态。"""
+    hass = call.hass
+    registry = dr.async_get(hass)
+    coordinators: dict[str, MicarDataUpdateCoordinator] = {}
+    for device_id in call.data[ATTR_DEVICE_ID]:
+        device = registry.async_get(device_id)
+        if device is None:
+            raise HomeAssistantError(f"未找到设备 {device_id}")
+        for entry_id in device.config_entries:
+            coordinator = hass.data.get(DOMAIN, {}).get(entry_id)
+            if coordinator is not None:
+                coordinators[entry_id] = coordinator
+    if not coordinators:
+        raise HomeAssistantError("所选设备不属于 micar_base 或集成尚未加载")
+    for coordinator in coordinators.values():
+        await coordinator.async_refresh()
+        if not coordinator.last_update_success:
+            raise HomeAssistantError(f"刷新车辆状态失败：{coordinator.device_name}")
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -58,6 +88,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         scan_interval=scan_interval)
     await coordinator.async_config_entry_first_refresh()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    if not hass.services.has_service(DOMAIN, SERVICE_REFRESH):
+        hass.services.async_register(
+            DOMAIN, SERVICE_REFRESH, _async_refresh_device_status,
+            schema=SERVICE_REFRESH_SCHEMA)
     entry.async_on_unload(entry.add_update_listener(async_options_updated))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -76,4 +110,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id, None)
+        if not hass.data[DOMAIN]:
+            hass.services.async_remove(DOMAIN, SERVICE_REFRESH)
     return unload_ok

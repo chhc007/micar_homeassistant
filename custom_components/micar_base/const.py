@@ -1,6 +1,7 @@
 """常量：API 端点、配置键（Base 版——精简）。"""
 
 DOMAIN = "micar_base"
+SERVICE_REFRESH = "refresh"
 CONF_USERNAME = "username"
 CONF_PASSWORD = "password"
 CONF_CODE = "code"

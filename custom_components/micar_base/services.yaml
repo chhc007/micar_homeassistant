@@ -1,0 +1,4 @@
+refresh:
+  target:
+    device:
+      integration: micar_base
